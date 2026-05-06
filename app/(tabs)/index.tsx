@@ -1,98 +1,121 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import { decode } from 'base64-arraybuffer';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Location from 'expo-location';
+import React, { useEffect, useRef, useState } from 'react';
+import { Alert, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { supabase } from '../../lib/supabase';
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+export default function App() {
+  const [permission, requestPermission] = useCameraPermissions();
+  const [location, setLocation] = useState<Location.LocationObject | null>(null);
+  const [image, setImage] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const cameraRef = useRef<any>(null);
 
-export default function HomeScreen() {
+  useEffect(() => {
+    (async () => {
+      let { status } = await Location.requestForegroundPermissionsAsync(); 
+      
+      if (status !== 'granted') {
+        Alert.alert('Permission denied', 'Allow location to use this app');
+      }
+    })();
+  }, []);
+
+  if (!permission) return <View />;
+  if (!permission.granted) {
+    return (
+      <View style={styles.container}>
+        <Text style={{ textAlign: 'center' }}>We need your permission to show the camera</Text>
+        <TouchableOpacity onPress={requestPermission} style={styles.button}>
+            <Text>Grant Permission</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const takePicture = async () => {
+    if (cameraRef.current) {
+      try {
+        setUploading(true);
+        const photo = await cameraRef.current.takePictureAsync();
+        setImage(photo.uri);
+
+        const currentLocation = await Location.getCurrentPositionAsync({});
+        setLocation(currentLocation);
+
+        await handleUpload(photo.uri, currentLocation);
+      } catch (e) {
+        Alert.alert("Error", "Gagal mengambil foto atau lokasi");
+      } finally {
+        setUploading(false);
+      }
+    }
+  };
+
+  const handleUpload = async (uri: string, loc: Location.LocationObject) => {
+    try {
+      const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
+      const fileName = `photo-${Date.now()}.jpg`;
+
+      const { data: storageData, error: storageError } = await supabase.storage
+        .from('photos')
+        .upload(fileName, decode(base64), { contentType: 'image/jpeg' });
+
+      if (storageError) throw storageError;
+
+      const { data: urlData } = supabase.storage.from('photos').getPublicUrl(fileName);
+      const publicUrl = urlData.publicUrl;
+
+      const { error: dbError } = await supabase.from('photo').insert([
+        {
+          latitude: loc.coords.latitude.toString(),
+          longitude: loc.coords.longitude.toString(),
+          image_url: publicUrl,
+        },
+      ]);
+
+      if (dbError) throw dbError;
+      Alert.alert("Foto & Lokasi tersimpan di Supabase");
+    } catch (error: any) {
+      Alert.alert("Upload Gagal", error.message);
+    }
+  };
+
   return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
-
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+    <View style={styles.container}>
+      <CameraView style={styles.camera} ref={cameraRef}>
+        <View style={styles.buttonContainer}>
+          <TouchableOpacity style={styles.captureButton} onPress={takePicture} disabled={uploading}>
+            <Text style={styles.text}>{uploading ? "Loading" : "Foto"}</Text>
+          </TouchableOpacity>
+        </View>
+      </CameraView>
+      
+      {image && <Image source={{ uri: image }} style={styles.preview} />}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
+  container: { flex: 1 },
+  camera: { flex: 1 },
+  buttonContainer: {
+    flex: 1,
+    backgroundColor: 'transparent',
     flexDirection: 'row',
+    justifyContent: 'center',
+    margin: 64,
+  },
+  captureButton: {
+    alignSelf: 'flex-end',
     alignItems: 'center',
-    gap: 8,
+    backgroundColor: '#fff',
+    padding: 15,
+    borderRadius: 50,
   },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
-  },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
-  },
+  text: { fontSize: 18, fontWeight: 'bold', color: 'black' },
+  preview: { width: 100, height: 100, position: 'absolute', bottom: 20, left: 20, borderRadius: 10 },
+  button: { marginTop: 20, padding: 10, backgroundColor: 'blue' }
 });
